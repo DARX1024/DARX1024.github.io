@@ -23,6 +23,7 @@ export const NAV: { href: string; label: string; match?: string[] }[] = [
   { href: '/blog/', label: '博客' },
   { href: '/notes/', label: '笔记' },
   { href: '/viz/', label: '可视化' },
+  { href: '/AI-Workspace/', label: 'AI 展厅' },
   { href: '/life/', label: '生活', match: ['/games/'] },
   { href: '/about/', label: '关于' },
 ];
