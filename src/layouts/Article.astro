@@ -216,22 +216,45 @@ const hasToc = showToc && toc.length >= 3;
     new ResizeObserver(place).observe(prose);
   }
 
-  // 目录高亮当前阅读位置：最后一个已经滚过页面顶部的小标题
+  // 目录高亮当前阅读位置：缓存标题文档坐标，滚动时零 DOM 布局查询、仅变化时切类
   const links = [...document.querySelectorAll<HTMLAnchorElement>('.toc a')];
   const heads = links
     .map((a) => [a, document.getElementById(decodeURIComponent(a.hash.slice(1)))] as const)
-    .filter(([, h]) => h);
+    .filter((pair): pair is readonly [HTMLAnchorElement, HTMLElement] => !!pair[1]);
   if (heads.length) {
+    let tops: number[] = [];
+    let bottomY = 0;
+    let activeLink: HTMLAnchorElement | undefined;
+    const measureHeads = () => {
+      tops = heads.map(([, h]) => h.getBoundingClientRect().top + scrollY);
+      bottomY = document.documentElement.scrollHeight - innerHeight - 4;
+    };
     let ticking = false;
     const update = () => {
       ticking = false;
+      const y = scrollY;
       let cur: HTMLAnchorElement | undefined;
-      for (const [a, h] of heads) if (h!.getBoundingClientRect().top < 140) cur = a;
-      // 滚到底时最后几节可能到不了顶部，直接算最后一节
-      if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) cur = heads[heads.length - 1][0];
-      links.forEach((a) => a.classList.toggle('active', a === cur));
+      if (y >= bottomY) {
+        cur = heads[heads.length - 1][0];
+      } else {
+        const thresh = y + 140;
+        for (let i = 0; i < tops.length; i++) {
+          if (tops[i] < thresh) cur = heads[i][0];
+          else break;
+        }
+      }
+      if (cur !== activeLink) {
+        activeLink?.classList.remove('active');
+        cur?.classList.add('active');
+        activeLink = cur;
+      }
     };
-    addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(update); } }, { passive: true });
+    const schedule = () => { if (!ticking) { ticking = true; requestAnimationFrame(update); } };
+    measureHeads();
+    const artEl = document.querySelector<HTMLElement>('.article');
+    if (artEl) new ResizeObserver(() => { measureHeads(); schedule(); }).observe(artEl);
+    addEventListener('resize', () => { measureHeads(); schedule(); }, { passive: true });
+    addEventListener('scroll', schedule, { passive: true });
     update();
   }
 </script>

@@ -86,7 +86,7 @@ const onerror =
     color: inherit;
     -webkit-tap-highlight-color: transparent;
   }
-  /* 封面色的柔光：悬停时从海报背后透出来 */
+  /* 封面色的柔光：悬停/首次交互后才挂载背景图，避免首屏绕过 loading="lazy" 提前下载全部封面 */
   .game::before {
     content: '';
     position: absolute;
@@ -95,12 +95,18 @@ const onerror =
     top: 8%;
     aspect-ratio: 2 / 3;
     width: 88%;
-    background: var(--cover) center / cover;
+    background-position: center;
+    background-size: cover;
     filter: blur(26px) saturate(1.6);
     opacity: 0;
     transform: translateY(6%) scale(0.9);
     transition: opacity 0.5s ease, transform 0.6s cubic-bezier(0.2, 0.7, 0.2, 1);
     pointer-events: none;
+  }
+  .game.lit::before,
+  .game:hover::before,
+  .game:focus-visible::before {
+    background-image: var(--cover);
   }
   .tilt {
     position: relative;
@@ -310,6 +316,14 @@ const onerror =
 </style>
 
 <script>
+  // 首次悬停/聚焦时给卡片打上 .lit，使柔光在移出时仍平滑淡出而不提前触发离屏封面下载
+  const lightUp = (e: Event) => {
+    const card = (e.target as Element)?.closest?.<HTMLElement>('a.game');
+    if (card && !card.classList.contains('lit')) card.classList.add('lit');
+  };
+  document.addEventListener('pointerover', lightUp, { passive: true });
+  document.addEventListener('focusin', lightUp, { passive: true });
+
   // 鼠标在海报上移动时：算出倾斜角度和高光位置，写进 CSS 变量。全站只绑一次（事件委托）
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches && matchMedia('(hover: hover)').matches) {
     let frame = 0;

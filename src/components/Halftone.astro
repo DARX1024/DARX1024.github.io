@@ -17,8 +17,7 @@ const { variant = 'page' } = Astro.props;
 
 <style>
   .halftone {
-    /* 正文所在的中间一栏只留淡淡一层（--ht-inner），点阵主要出现在两侧页边；视口下部稍微收一点 */
-    --clear: calc(var(--wide) / 2 + var(--gutter));
+    /* 渐隐与正文栏留白已合进顶点着色器（见下方 uMaskX / uMaskCfg），省去全屏 CSS mask-composite 合成层 */
     position: fixed;
     top: 0;
     left: 0;
@@ -30,31 +29,6 @@ const { variant = 'page' } = Astro.props;
     overflow: hidden;
     opacity: 0;
     transition: opacity 1.2s ease;
-    --fade: linear-gradient(to bottom, #000 0, #000 55%, rgb(0 0 0 / 0.55) 100%);
-    --sides: linear-gradient(
-      to right,
-      #000 0,
-      #000 calc(50% - var(--clear) - 8rem),
-      rgb(0 0 0 / var(--ht-inner)) calc(50% - var(--clear) + 2rem),
-      rgb(0 0 0 / var(--ht-inner)) calc(50% + var(--clear) - 2rem),
-      #000 calc(50% + var(--clear) + 8rem),
-      #000 100%
-    );
-    -webkit-mask-image: var(--fade), var(--sides);
-    mask-image: var(--fade), var(--sides);
-    -webkit-mask-composite: source-in;
-    mask-composite: intersect;
-  }
-  .halftone[data-variant='page'] {
-    --clear: calc(var(--measure) / 2 + var(--gutter));
-    /* 文章页左侧页边是目录，所以点阵只放在右侧 */
-    --sides: linear-gradient(
-      to right,
-      rgb(0 0 0 / var(--ht-inner)) 0,
-      rgb(0 0 0 / var(--ht-inner)) calc(50% + var(--clear) - 2rem),
-      #000 calc(50% + var(--clear) + 8rem),
-      #000 100%
-    );
   }
   .halftone.ready {
     opacity: 1;
@@ -72,57 +46,94 @@ const { variant = 'page' } = Astro.props;
 </style>
 
 <script>
-  const VERT = `attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}`;
-  // 场：几个沿利萨如轨迹缓慢移动的高斯光斑 + 一条斜向光带（参考图里那种对角线渐变）
-  // 网格：每个格子只在格子中心采样一次场，所以点内颜色均匀，点与点之间是干净的背景
+  // 单趟 gl.POINTS 管线：每个半调格子只作为一个顶点计算一次光场与遮罩（相比全屏逐像素片元着色器，
+  // 2x 屏下场强/高斯计算量减少约 14×14 ≈ 196 倍），片元着色器只做极简抗锯齿圆裁剪。
+  const VERT = `
+precision highp float;
+attribute vec2 aCell;
+uniform vec2 uRes;
+uniform float uCell, uAlpha, uPhase;
+uniform vec3 uC1, uC2, uC3;
+uniform vec2 uBlobs[6];
+uniform vec4 uMaskX;
+uniform vec2 uMaskCfg;
+varying vec3 vCol;
+varying vec2 vCtr;
+varying float vAlpha, vR;
+
+float g(vec2 q, vec2 c, float invR2){ vec2 d = q - c; return exp(-dot(d, d) * invR2); }
+
+void main(){
+  vec2 ctr = (aCell + 0.5) * uCell;
+  vec2 q = ctr / uRes.y;
+
+  const vec2 DIR = vec2(0.84990269, 0.52693967);
+  float s = dot(q - uBlobs[0], DIR) + 0.05 * sin(q.y * 2.3 + uPhase);
+  float band = exp(-s * s * 16.6666667) * 0.9;
+
+  float k1 = g(q, uBlobs[1], 5.6689342);
+  float k2 = g(q, uBlobs[2], 6.25) * 0.85;
+  float k3 = g(q, uBlobs[3], 9.765625) * 1.2;
+  float k4 = g(q, uBlobs[4], 5.6689342) * 0.9;
+  float k5 = g(q, uBlobs[5], 11.1111111) * 0.55;
+
+  float sum = band + k1 + k2 + k3 + k4 + k5 + 1e-4;
+  float I = 1.0 - exp(-sum * 1.15);
+
+  float fade = mix(1.0, 0.55, clamp((q.y - 0.55) / 0.45, 0.0, 1.0));
+  float sideR = mix(uMaskCfg.x, 1.0, clamp((ctr.x - uMaskX.z) / max(1.0, uMaskX.w - uMaskX.z), 0.0, 1.0));
+  float sideL = mix(1.0, uMaskCfg.x, clamp((ctr.x - uMaskX.x) / max(1.0, uMaskX.y - uMaskX.x), 0.0, 1.0));
+  float sides = uMaskCfg.y > 0.5 ? max(sideL, sideR) : sideR;
+
+  float a = uAlpha * smoothstep(0.04, 0.75, I) * fade * sides;
+  if (a <= 0.002) {
+    vCol = vec3(0.0);
+    vCtr = vec2(0.0);
+    vAlpha = 0.0;
+    vR = 0.0;
+    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+    gl_PointSize = 0.0;
+  } else {
+    vCol = (band * uC3 + k1 * uC1 + k2 * uC2 + k3 * uC3 + k4 * uC2 + k5 * uC1) / sum;
+    vCtr = ctr;
+    vAlpha = a;
+    vR = uCell * 0.5 * mix(0.12, 0.9, sqrt(I));
+    vec2 ndc = vec2((ctr.x / uRes.x) * 2.0 - 1.0, 1.0 - (ctr.y / uRes.y) * 2.0);
+    gl_Position = vec4(ndc, 0.0, 1.0);
+    gl_PointSize = min(ceil(vR * 2.0) + 4.0, 64.0);
+  }
+}`;
+
   const FRAG = `
 precision highp float;
 uniform vec2 uRes;
-uniform float uTime, uCell, uAlpha;
-uniform vec3 uC1, uC2, uC3;
-
-float g(vec2 q, vec2 c, float r){ vec2 d=q-c; return exp(-dot(d,d)/(r*r)); }
+varying vec3 vCol;
+varying vec2 vCtr;
+varying float vAlpha, vR;
 
 void main(){
   vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
-  vec2 cell = floor(p / uCell);
-  vec2 ctr = (cell + .5) * uCell;
-  // 以高度为单位的坐标，横向按宽高比拉开
-  float a = uRes.x / uRes.y;
-  vec2 q = vec2(ctr.x / uRes.y, ctr.y / uRes.y);
-  float t = uTime;
-
-  // 斜向光带：从右上往左下，位置缓慢摆动
-  vec2 dir = normalize(vec2(1., .62));
-  float s = dot(q - vec2(a*.72 + .08*sin(t*.31), .05), dir) + .05*sin(q.y*2.3 + t*.4);
-  float band = exp(-s*s/.06) * .9;
-
-  float k1 = g(q, vec2(a*.82 + .10*sin(t*.23), .22 + .08*cos(t*.29)), .42) * 1.0;
-  float k2 = g(q, vec2(a*.62 + .14*cos(t*.17), .62 + .10*sin(t*.21)), .40) * .85;
-  float k3 = g(q, vec2(a*.97 + .06*sin(t*.37 + 1.), -.02 + .06*cos(t*.33)), .32) * 1.2;
-  // 左侧也放两团，和右侧的光带呼应
-  float k4 = g(q, vec2(a*.04 + .05*cos(t*.19), .30 + .08*sin(t*.27)), .42) * .9;
-  float k5 = g(q, vec2(a*.14 + .06*sin(t*.25 + 2.), .78 + .06*cos(t*.2)), .30) * .55;
-
-  float sum = band + k1 + k2 + k3 + k4 + k5 + 1e-4;
-  vec3 col = (band*uC3 + k1*uC1 + k2*uC2 + k3*uC3 + k4*uC2 + k5*uC1) / sum;
-  float I = 1. - exp(-sum*1.15);
-
-  // 点的半径和透明度都随亮度增长；几乎没有亮度的地方点直接消失
-  float r = uCell * .5 * mix(.12, .9, sqrt(I));
-  float aa = 1.;
-  float m = 1. - smoothstep(r - aa, r, length(p - ctr));
-  float alpha = uAlpha * m * smoothstep(.04, .75, I);
-  gl_FragColor = vec4(col * alpha, alpha);
+  float m = 1.0 - smoothstep(vR - 1.0, vR, length(p - vCtr));
+  if (m <= 0.0) discard;
+  float a = vAlpha * m;
+  gl_FragColor = vec4(vCol * a, a);
 }`;
 
   function init(wrap: HTMLElement) {
-    if (new URLSearchParams(location.search).get('halftone') === 'off') {
+    const params = new URLSearchParams(location.search);
+    if (params.get('halftone') === 'off') {
       wrap.remove();
       return;
     }
     const canvas = wrap.querySelector('canvas')!;
-    const gl = canvas.getContext('webgl', { premultipliedAlpha: true, antialias: false, alpha: true });
+    const gl = canvas.getContext('webgl', {
+      premultipliedAlpha: true,
+      antialias: false,
+      alpha: true,
+      depth: false,
+      stencil: false,
+      powerPreference: 'low-power',
+    });
     if (!gl) {
       wrap.remove();
       return;
@@ -142,33 +153,86 @@ void main(){
       return;
     }
     gl.useProgram(prog);
+    gl.clearColor(0, 0, 0, 0);
+
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    const loc = gl.getAttribLocation(prog, 'a');
+    const loc = gl.getAttribLocation(prog, 'aCell');
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
     const u = (n: string) => gl.getUniformLocation(prog, n);
-    const uRes = u('uRes'), uTime = u('uTime'), uCell = u('uCell'), uAlpha = u('uAlpha');
+    const uRes = u('uRes'), uCell = u('uCell'), uAlpha = u('uAlpha'), uPhase = u('uPhase');
+    const uBlobs = u('uBlobs') ?? u('uBlobs[0]');
+    const uMaskX = u('uMaskX'), uMaskCfg = u('uMaskCfg');
     const uC = [u('uC1'), u('uC2'), u('uC3')];
 
-    // 颜色、透明度、格子大小都从 CSS 变量读，跟着亮/暗主题走（见 global.css 里的 --ht-*）
     const hex = (h: string) => {
       const m = h.trim().replace('#', '');
       const n = parseInt(m.length === 3 ? m.replace(/./g, '$&$&') : m, 16);
       return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
     };
-    let dpr = 1;
+
+    const isHome = wrap.dataset.variant === 'home';
+    const blobs = new Float32Array(12);
+    let dpr = 1, w = 0, h = 0, aspect = 1, cellPx = 7;
+    let gridCols = 0, gridRows = 0, pointCount = 0;
+
+    const rebuildGrid = () => {
+      if (!w || !h || !cellPx) return;
+      const cols = Math.ceil(w / cellPx);
+      const rows = Math.ceil(h / cellPx);
+      if (cols === gridCols && rows === gridRows) return;
+      gridCols = cols;
+      gridRows = rows;
+      pointCount = cols * rows;
+      const data = new Float32Array(pointCount * 2);
+      let idx = 0;
+      for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < cols; x++) {
+          data[idx++] = x;
+          data[idx++] = y;
+        }
+      }
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    };
+
+    const updateMask = (inner: number) => {
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const gutter = Math.min(2 * rem, Math.max(rem, wrap.clientWidth * 0.05));
+      const clearPx = (((isHome ? 56 : 40) * rem) / 2 + gutter) * dpr;
+      const remPx = rem * dpr;
+      const halfW = w * 0.5;
+      gl.uniform4f(
+        uMaskX,
+        halfW - clearPx - 8 * remPx,
+        halfW - clearPx + 2 * remPx,
+        halfW + clearPx - 2 * remPx,
+        halfW + clearPx + 8 * remPx,
+      );
+      gl.uniform2f(uMaskCfg, inner, isHome ? 1 : 0);
+    };
+
     const readTheme = () => {
       const cs = getComputedStyle(wrap);
       ['--ht-1', '--ht-2', '--ht-3'].forEach((v, i) => gl.uniform3fv(uC[i], hex(cs.getPropertyValue(v) || '#888')));
-      const key = wrap.dataset.variant === 'home' ? '--ht-alpha-home' : '--ht-alpha-page';
+      const key = isHome ? '--ht-alpha-home' : '--ht-alpha-page';
       gl.uniform1f(uAlpha, parseFloat(cs.getPropertyValue(key)) || 0.4);
-      gl.uniform1f(uCell, (parseFloat(cs.getPropertyValue('--ht-cell')) || 7) * dpr);
+      cellPx = (parseFloat(cs.getPropertyValue('--ht-cell')) || 7) * dpr;
+      gl.uniform1f(uCell, cellPx);
+      const inner = parseFloat(cs.getPropertyValue('--ht-inner'));
+      updateMask(Number.isNaN(inner) ? 0.2 : inner);
+      rebuildGrid();
     };
+
     const resize = () => {
       dpr = Math.min(2, devicePixelRatio || 1);
-      const w = Math.round(wrap.clientWidth * dpr), h = Math.round(wrap.clientHeight * dpr);
+      const nw = Math.round(wrap.clientWidth * dpr), nh = Math.round(wrap.clientHeight * dpr);
+      if (!nw || !nh) return;
+      if (nw === w && nh === h) return;
+      w = nw;
+      h = nh;
+      aspect = w / h;
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
@@ -179,17 +243,28 @@ void main(){
     };
 
     const still = matchMedia('(prefers-reduced-motion: reduce)');
-    const animate = wrap.dataset.animate !== undefined && new URLSearchParams(location.search).get('halftone') !== 'static';
-    // 流动时每次打开页面从一个随机相位开始，免得每页的图案一模一样；静止时固定一帧
+    const animate = wrap.dataset.animate !== undefined && params.get('halftone') !== 'static';
     const t0 = performance.now() - (animate ? Math.random() * 60000 : 0);
     const moving = () => animate && !still.matches;
     let visible = true, raf = 0, last = 0;
+
     const draw = (now: number) => {
-      gl.uniform1f(uTime, (now - t0) / 1000 * 0.35);
-      gl.clearColor(0, 0, 0, 0);
+      if (!pointCount) return;
+      const t = ((now - t0) / 1000) * 0.35;
+      const a = aspect;
+      // 光斑位置每帧在 CPU 只算 1 次，避免在 GPU 顶点/片元里重复计算三角函数
+      blobs[0] = a * 0.72 + 0.08 * Math.sin(t * 0.31); blobs[1] = 0.05;
+      blobs[2] = a * 0.82 + 0.10 * Math.sin(t * 0.23); blobs[3] = 0.22 + 0.08 * Math.cos(t * 0.29);
+      blobs[4] = a * 0.62 + 0.14 * Math.cos(t * 0.17); blobs[5] = 0.62 + 0.10 * Math.sin(t * 0.21);
+      blobs[6] = a * 0.97 + 0.06 * Math.sin(t * 0.37 + 1); blobs[7] = -0.02 + 0.06 * Math.cos(t * 0.33);
+      blobs[8] = a * 0.04 + 0.05 * Math.cos(t * 0.19); blobs[9] = 0.30 + 0.08 * Math.sin(t * 0.27);
+      blobs[10] = a * 0.14 + 0.06 * Math.sin(t * 0.25 + 2); blobs[11] = 0.78 + 0.06 * Math.cos(t * 0.2);
+      gl.uniform2fv(uBlobs, blobs);
+      gl.uniform1f(uPhase, t * 0.4);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.drawArrays(gl.POINTS, 0, pointCount);
     };
+
     const loop = (now: number) => {
       raf = 0;
       if (!visible || document.hidden) return;

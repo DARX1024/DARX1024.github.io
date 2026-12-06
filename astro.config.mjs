@@ -9,12 +9,13 @@ import remarkCallout from './src/plugins/remark-callout.mjs';
 import rehypeHeadingMath from './src/plugins/rehype-heading-math.mjs';
 import rehypeHeadingNumber from './src/plugins/rehype-heading-number.mjs';
 import { vizIntegration } from './src/plugins/viz.mjs';
+import { fontOptimizeIntegration } from './src/plugins/font-optimize.mjs';
 
 export default defineConfig({
   // 用户站点仓库 <用户名>.github.io 部署在根路径，不需要 base
   site: 'https://darx1024.github.io',
   trailingSlash: 'ignore',
-  integrations: [vizIntegration(), mdx()],
+  integrations: [vizIntegration(), fontOptimizeIntegration(), mdx()],
   markdown: {
     // Astro 7 默认的 Sätteri 处理器不跑 remark/rehype 插件；
     // 这里显式使用 unified，以便复用 remark-math / rehype-katex 和自写的 Obsidian 插件。

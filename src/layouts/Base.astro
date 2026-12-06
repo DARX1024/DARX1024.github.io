@@ -92,20 +92,39 @@ const isCurrent = (n: (typeof NAV)[number]) => [n.href, ...(n.match ?? [])].some
     <script>
       const root = document.documentElement;
 
-      // ---- 页头：滚动后显示分隔线；文章页顶部阅读进度 ----
+      // ---- 页头：滚动后显示分隔线；文章页顶部阅读进度（rAF 节流 + 缓存高度，零滚动强制重排） ----
       const header = document.querySelector('.site-header');
       const bar = document.querySelector<HTMLElement>('.read-progress');
-      const article = document.querySelector('.article');
-      const onScroll = () => {
-        header?.classList.toggle('scrolled', scrollY > 8);
+      const article = document.querySelector<HTMLElement>('.article');
+      let articleTop = 0, articleSpan = 1, scrolled = false, scrollRaf = 0;
+      const measureArticle = () => {
+        if (!article) return;
+        const r = article.getBoundingClientRect();
+        articleTop = r.top + scrollY;
+        articleSpan = Math.max(1, r.height - innerHeight);
+      };
+      const updateScroll = () => {
+        scrollRaf = 0;
+        const nextScrolled = scrollY > 8;
+        if (nextScrolled !== scrolled) {
+          scrolled = nextScrolled;
+          header?.classList.toggle('scrolled', scrolled);
+        }
         if (bar && article) {
-          const r = article.getBoundingClientRect();
-          const p = Math.min(1, Math.max(0, -r.top / Math.max(1, r.height - innerHeight)));
+          const p = Math.min(1, Math.max(0, (scrollY - articleTop) / articleSpan));
           bar.style.transform = `scaleX(${p})`;
         }
       };
+      const onScroll = () => {
+        if (!scrollRaf) scrollRaf = requestAnimationFrame(updateScroll);
+      };
+      if (article) {
+        measureArticle();
+        new ResizeObserver(() => { measureArticle(); onScroll(); }).observe(article);
+        addEventListener('resize', () => { measureArticle(); onScroll(); }, { passive: true });
+      }
       addEventListener('scroll', onScroll, { passive: true });
-      onScroll();
+      updateScroll();
 
       // ---- 主题切换：新主题从按钮处圆形扩散开（不支持 View Transitions 或减少动态效果时直接切换） ----
       const toggle = document.querySelector<HTMLButtonElement>('.theme-toggle');

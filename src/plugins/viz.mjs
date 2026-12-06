@@ -9,6 +9,7 @@
 // 复制时用 KaTeX 预渲染成静态 HTML（和笔记同一套，浏览器端不跑 JS），并自动引入 /viz-raw/_katex/ 下的样式和字体。
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import katex from 'katex';
 
 export const VIZ_SRC = path.resolve('viz-raw');
@@ -142,7 +143,7 @@ export function vizIntegration() {
     name: 'viz-raw',
     hooks: {
       'astro:config:setup': ({ config, updateConfig, logger }) => {
-        const dest = path.join(new URL(config.publicDir).pathname, 'viz-raw');
+        const dest = path.join(fileURLToPath(config.publicDir), 'viz-raw');
         copyAll(dest, logger);
         updateConfig({
           vite: {
